@@ -1,7 +1,8 @@
 # WoW Forever Guild Login Hush
 
-Quiets guild logins in the World of Warcraft: Forever client (build 1.60.x, interface 16001).
-Three settings, each on its own:
+Quiets guild logins in the World of Warcraft: Forever client (build 1.60.x, interface 16001; the
+TOC also lists 16002 and 16100, so a 1.60.2 or 1.61.0 client loads it without the out-of-date
+warning). Three settings, each on its own:
 
 - hide the "`[Name] has come online.`" chat line about guild members;
 - hide the "`Name has gone offline.`" chat line about guild members;
