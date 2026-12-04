@@ -14,7 +14,7 @@
 local ADDON_NAME, ns = ...
 
 local ipairs, pairs, pcall, type = ipairs, pairs, pcall, type
-local strmatch, strgsub, strfind = string.match, string.gsub, string.find
+local strmatch, strgsub, strfind, strsub = string.match, string.gsub, string.find, string.sub
 
 local SOUND_FILE = 567518 -- FriendJoinGame (sound kit 3332) on the Forever 1.60.1 client
 local FRIENDS_WAIT = 15 -- seconds after login to stop waiting for the friends list
@@ -56,59 +56,236 @@ end
 
 -- Patterns ---------------------------------------------------------------------------------------
 
+local function EscapePattern(text)
+    return (strgsub(text, "[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
+end
+
+-- Strips WoW color codes and inline textures/atlases so chat-styling addons do not hide a system
+-- line from the pattern, while keeping hyperlinks (|H...|h) intact.
+local function StripFormatting(text)
+    text = strgsub(text, "|c%x%x%x%x%x%x%x%x", "")
+    text = strgsub(text, "|cn[^:|]+:", "")
+    text = strgsub(text, "|r", "")
+    local hadLeadingIcon = strfind(text, "^%s*|[TA]") ~= nil
+    local hadTrailingIcon = strfind(text, "|[ta]%s*$") ~= nil
+    text = strgsub(text, "|T[^|]*|t", "")
+    text = strgsub(text, "|A[^|]*|a", "")
+    if hadLeadingIcon then
+        text = strgsub(text, "^%s+", "")
+    end
+    if hadTrailingIcon then
+        text = strgsub(text, "%s+$", "")
+    end
+    return text
+end
+
 -- A Lua pattern matching the whole of a global string, each %s (or %1$s) capturing its text.
 local function Pattern(format)
     if type(format) ~= "string" or format == "" then
         return nil
     end
-    local pattern = strgsub(format, "[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+    local pattern = EscapePattern(format)
     pattern = strgsub(pattern, "%%%%%d+%%%$s", "(.-)")
     pattern = strgsub(pattern, "%%%%s", "(.-)")
     return "^" .. pattern .. "$"
 end
 ns.Pattern = Pattern
 
-local onlinePattern, offlinePattern
+local onlinePattern, onlineNoBracketPattern, offlinePattern
 
 local function BuildPatterns()
     onlinePattern = Pattern(ERR_FRIEND_ONLINE_SS)
+    onlineNoBracketPattern = nil
+    if onlinePattern then
+        local startPos, endPos = strfind(onlinePattern, "|h%[(.-)%]|h", 1, true)
+        if startPos then
+            onlineNoBracketPattern = strsub(onlinePattern, 1, startPos - 1)
+                .. "|h([^|]-)|h"
+                .. strsub(onlinePattern, endPos + 1)
+        end
+    end
     offlinePattern = Pattern(ERR_FRIEND_OFFLINE_S)
 end
 ns.BuildPatterns = BuildPatterns
 
--- A character name, optionally followed by -Realm: letters only in the name (accented letters are
--- bytes above 127, which these classes leave alone) and no whitespace in the realm. Other system
--- lines fit the offline format too ("That arena team has gone offline."), and this keeps them out.
-local function LooksLikeName(name)
-    local char, realm = strmatch(name, "^([^%-]+)%-(.+)$")
-    char = char or name
-    if char == "" or strfind(char, "[%s%c%d%p]") then
+local function SurnameSeparator()
+    local consts = Constants and Constants.CharacterNameSeparatorConsts
+    local sep = consts and consts.CHARACTERNAME_SURNAME_SEPARATOR
+    if type(sep) == "string" and sep ~= "" then
+        return sep
+    end
+    return " "
+end
+
+local function RegionalNames()
+    if type(RegionalUniqueNamesEnabled) == "function" then
+        local ok, enabled = pcall(RegionalUniqueNamesEnabled)
+        if ok then
+            return enabled == true
+        end
+    end
+    return false
+end
+
+local function IsNameWord(word)
+    return word ~= "" and not strfind(word, "[%s%c%d%p]")
+end
+
+local function IsCharName(char)
+    if char == "" then
         return false
     end
-    return realm == nil or not strfind(realm, "[%s%c]")
+    local sep = SurnameSeparator()
+    local pos = strfind(char, sep, 1, true)
+    if not pos then
+        return IsNameWord(char)
+    end
+    local first = strsub(char, 1, pos - 1)
+    local surname = strsub(char, pos + #sep)
+    return IsNameWord(first) and IsNameWord(surname)
+end
+
+local function IsRealmName(realm)
+    if realm == "" then
+        return false
+    end
+    if strfind(realm, "[%c]") or strfind(realm, "^[%s%-]") or strfind(realm, "[%s%-]$") then
+        return false
+    end
+    if strfind(realm, "%s%s") or strfind(realm, "%-%-") or strfind(realm, "[\t\r\n\v\f]") then
+        return false
+    end
+    if strfind(realm, "[^%w '%-\128-\255]") then
+        return false
+    end
+    return strfind(realm, "[%a\128-\255]") ~= nil
+end
+
+local function SplitNameRealm(name)
+    local dash = strfind(name, "-", 1, true)
+    if not dash then
+        return name, nil
+    end
+    return strsub(name, 1, dash - 1), strsub(name, dash + 1)
+end
+
+-- Build 1.60.1.71037 blanked realm names to "", which can leave a single trailing "-" ("Name-").
+-- Keep double hyphens ("Name--") intact so validation still rejects them.
+local function StripTrailingDash(name)
+    if strsub(name, -1) == "-" and strsub(name, -2, -2) ~= "-" then
+        return strsub(name, 1, -2), true
+    end
+    return name, false
+end
+
+-- A character name (1 word, or 2 words separated by the Forever surname separator), optionally
+-- followed by -Realm (or a trailing "-" when the realm is blank). Letters only in the character
+-- name (accented letters are bytes above 127, which these classes leave alone). Other system lines
+-- fit the offline format too ("That arena team has gone offline."), and this keeps them out.
+local function LooksLikeName(name)
+    if type(name) ~= "string" or name == "" then
+        return false
+    end
+    local base = StripTrailingDash(name)
+    if base == "" then
+        return false
+    end
+    local char, realm = SplitNameRealm(base)
+    if not IsCharName(char) then
+        return false
+    end
+    return realm == nil or IsRealmName(realm)
 end
 ns.LooksLikeName = LooksLikeName
 
-local homeRealm -- GetNormalizedRealmName(), once the client knows it
+local homeRealm -- GetNormalizedRealmName(), once the client returns a non-empty realm
 
--- The forms a name can take in the roster and the friends list: as written and, when it carries
--- the player's own realm, without it ("Zeus-Forever" and "Zeus"). A name from another realm keeps
--- its realm, since character names are unique only per realm. nil when the text is not a
--- character name at all.
-local function Names(name)
+local function GetHomeRealm()
+    if (homeRealm == nil or homeRealm == "") and GetNormalizedRealmName then
+        local ok, realm = pcall(GetNormalizedRealmName)
+        if ok and type(realm) == "string" and realm ~= "" then
+            homeRealm = realm
+        end
+    end
+    if homeRealm ~= nil and homeRealm ~= "" then
+        return homeRealm
+    end
+    return nil
+end
+
+local function NormalizeRealm(realm)
+    return (strgsub(realm, "[%s%-]", ""))
+end
+
+local function IsHomeRealm(realm)
+    local home = GetHomeRealm()
+    if not home then
+        return false
+    end
+    return realm == home or NormalizeRealm(realm) == NormalizeRealm(home)
+end
+
+local function AddUnique(list, seen, value)
+    if value and value ~= "" and not seen[value] then
+        seen[value] = true
+        list[#list + 1] = value
+    end
+end
+
+-- The forms a name can take in the roster and the friends list: as written, without the player's
+-- own realm when present ("Zeus-Forever" and "Zeus"), without a trailing "-" from a blanked realm,
+-- and on WoW Forever (regional unique names) both "First Surname" and "First-Surname" forms. A
+-- single-word name from another realm keeps its realm, since Classic/Retail character names are
+-- unique only per realm. nil when the text is not a character name at all.
+local function Names(name, isLink)
+    if type(name) ~= "string" then
+        return nil
+    end
+    name = StripFormatting(name)
+    if isLink then
+        name = strmatch(name, "^([^:]*)") or ""
+    end
     if not LooksLikeName(name) then
         return nil
     end
-    local names = { name }
-    local short, realm = strmatch(name, "^([^%-]+)%-(.+)$")
-    if short then
-        if not homeRealm and GetNormalizedRealmName then
-            homeRealm = GetNormalizedRealmName()
+
+    local base, hadTrailingDash = StripTrailingDash(name)
+    local names, seen = {}, {}
+    local sep = SurnameSeparator()
+    local regional = RegionalNames()
+
+    AddUnique(names, seen, base)
+
+    local char, realm = SplitNameRealm(base)
+    if realm then
+        local isHome = IsHomeRealm(realm)
+        local charHasSurname = strfind(char, sep, 1, true) ~= nil
+        if isHome or (regional and charHasSurname) then
+            AddUnique(names, seen, char)
+            if regional and charHasSurname then
+                AddUnique(names, seen, (strgsub(char, EscapePattern(sep), "-", 1)))
+            end
+        elseif regional then
+            if IsNameWord(char) and IsNameWord(realm) then
+                AddUnique(names, seen, char .. sep .. realm)
+            elseif IsNameWord(char) then
+                local surname, realRealm = SplitNameRealm(realm)
+                if surname and realRealm and IsNameWord(surname) and IsRealmName(realRealm) then
+                    local spaced = char .. sep .. surname
+                    AddUnique(names, seen, spaced .. "-" .. realRealm)
+                    AddUnique(names, seen, spaced)
+                    AddUnique(names, seen, char .. "-" .. surname)
+                end
+            end
         end
-        if homeRealm and realm == homeRealm then
-            names[#names + 1] = short
-        end
+    elseif regional and strfind(base, sep, 1, true) then
+        AddUnique(names, seen, (strgsub(base, EscapePattern(sep), "-", 1)))
     end
+
+    if hadTrailingDash then
+        AddUnique(names, seen, name)
+    end
+
     return names
 end
 ns.Names = Names
@@ -174,17 +351,21 @@ local function SystemFilter(_, _, text)
     if text == memoText and now == memoTime then
         return memoHide
     end
+    local clean = StripFormatting(text)
     local hide = false
-    -- The online line carries the name twice (link target and display); the first is enough.
-    local link = onlinePattern and strmatch(text, onlinePattern)
-    if link then
-        local names = db.hideOnline == true and Names(link)
-        hide = names ~= nil and names ~= false and IsGuildMember(names)
-    else
-        local name = offlinePattern and strmatch(text, offlinePattern)
-        if name then
-            local names = db.hideOffline == true and Names(name)
+    if type(ERR_ARENA_TEAM_NOT_FOUND) ~= "string" or ERR_ARENA_TEAM_NOT_FOUND == "" or clean ~= ERR_ARENA_TEAM_NOT_FOUND then
+        -- The online line carries the name twice (link target and display); the first is enough.
+        local link = (onlinePattern and strmatch(clean, onlinePattern))
+            or (onlineNoBracketPattern and strmatch(clean, onlineNoBracketPattern))
+        if link then
+            local names = db.hideOnline == true and Names(link, true)
             hide = names ~= nil and names ~= false and IsGuildMember(names)
+        else
+            local name = offlinePattern and strmatch(clean, offlinePattern)
+            if name then
+                local names = db.hideOffline == true and Names(name, false)
+                hide = names ~= nil and names ~= false and IsGuildMember(names)
+            end
         end
     end
     memoText, memoTime, memoHide = text, now, hide

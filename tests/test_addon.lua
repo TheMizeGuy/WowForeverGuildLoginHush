@@ -251,19 +251,37 @@ T.test("other system lines are never touched", function()
     T.eq(wow.System("You are not in a guild."), true)
 end)
 
-T.test("only character names count, accented letters and realms included", function()
+T.test("only character names count, accented letters, Forever surnames and realms included", function()
     local ns = wow.Load()
     T.eq(ns.LooksLikeName("Zeus"), true)
+    T.eq(ns.LooksLikeName("Mize Guy"), true)
+    T.eq(ns.LooksLikeName("Ås Gård"), true)
     T.eq(ns.LooksLikeName("Zeus-Forever"), true)
+    T.eq(ns.LooksLikeName("Mize Guy-Forever"), true)
+    T.eq(ns.LooksLikeName("Mize Guy-CAMWOW US2 Realm 6 PvP"), true)
     T.eq(ns.LooksLikeName("Zeus-Area-52"), true)
     T.eq(ns.LooksLikeName("Zeus-Mal'Ganis"), true)
+    T.eq(ns.LooksLikeName("Zeus-Argent Dawn"), true)
+    T.eq(ns.LooksLikeName("Zeus-"), true)
+    T.eq(ns.LooksLikeName("Mize Guy-"), true)
     T.eq(ns.LooksLikeName("Åsgård"), true)
     T.eq(ns.LooksLikeName("That arena team"), false)
+    T.eq(ns.LooksLikeName("Mize  Guy"), false)
+    T.eq(ns.LooksLikeName(" Mize Guy"), false)
+    T.eq(ns.LooksLikeName("Mize Guy "), false)
     T.eq(ns.LooksLikeName("Zeus2"), false)
+    T.eq(ns.LooksLikeName("Mize Guy2"), false)
     T.eq(ns.LooksLikeName("Guild: Zeus"), false)
     T.eq(ns.LooksLikeName(""), false)
+    T.eq(ns.LooksLikeName("-"), false)
+    T.eq(ns.LooksLikeName("--"), false)
+    T.eq(ns.LooksLikeName("Zeus--"), false)
+    T.eq(ns.LooksLikeName("Zeus -"), false)
     T.eq(ns.LooksLikeName("-Forever"), false)
-    T.eq(ns.LooksLikeName("Zeus-Argent Dawn"), false)
+    T.eq(ns.LooksLikeName("Zeus-123"), false)
+    T.eq(ns.LooksLikeName("Zeus-Argent  Dawn"), false)
+    T.eq(ns.LooksLikeName("Zeus-Foo: Bar"), false)
+    T.eq(ns.LooksLikeName("Zeus- Foo"), false)
     T.same(ns.Names("Zeus"), { "Zeus" })
     T.eq(ns.Names("Guild: Zeus"), nil)
     T.eq(wow.System("Åsgård has gone offline."), false, "an accented guild member is hidden")
@@ -426,6 +444,157 @@ T.test("an event this client lacks does not stop the addon from loading", functi
     wow.Load({ setup = function() wow.unknownEvents.PLAYER_GUILD_UPDATE = true end })
     wow.roster.Zeus = true
     T.eq(wow.Online("Zeus"), false)
+end)
+
+T.test("WoW Forever First Surname guild members are hidden and non-guild friends stay visible", function()
+    local ns = wow.Load({
+        setup = function()
+            wow.regionalNames = true
+            GetNormalizedRealmName = function() return "" end
+        end,
+    })
+    wow.roster["Mize Guy"] = true
+    wow.friends["Hera Smith"] = true
+    T.same(ns.Names("Mize Guy"), { "Mize Guy", "Mize-Guy" })
+    T.eq(wow.Online("Mize Guy", "Mize Guy"), false, "Forever guildmate online hidden")
+    T.eq(wow.Offline("Mize Guy"), false, "Forever guildmate offline hidden")
+    T.eq(wow.Online("Hera Smith", "Hera Smith"), true, "Forever non-guild friend online stays")
+    T.eq(wow.Offline("Hera Smith"), true, "Forever non-guild friend offline stays")
+    T.eq(wow.Online("New Member", "New Member"), false, "unlisted guildmate still hidden after friends load")
+end)
+
+T.test("WoW Forever guildmate who is also on the friends list is hidden across all name shapes", function()
+    wow.Load({
+        setup = function()
+            wow.regionalNames = true
+            GetNormalizedRealmName = function() return "" end
+        end,
+    })
+    wow.roster["Mize Guy"] = true
+    wow.friends["Mize Guy"] = true
+    T.eq(wow.Online("Mize Guy", "Mize Guy"), false)
+    T.eq(wow.Offline("Mize Guy"), false)
+    T.eq(wow.Online("Mize-Guy", "Mize Guy"), false, "link/whisper First-Surname matches roster")
+    T.eq(wow.Offline("Mize-Guy"), false)
+    T.eq(wow.Online("Mize Guy-", "Mize Guy"), false, "blanked trailing hyphen matches roster")
+    T.eq(wow.Offline("Mize Guy-"), false)
+    T.eq(wow.Online("Mize Guy-CAMWOW US2 Realm 6 PvP", "Mize Guy"), false, "spaced Forever realm matches roster")
+    T.eq(wow.Offline("Mize Guy-CAMWOW US2 Realm 6 PvP"), false)
+    T.eq(wow.Online("Mize-Guy-Forever", "Mize Guy"), false, "First-Surname-Realm matches roster")
+end)
+
+T.test("WoW Forever non-guild friend is never falsely hidden across spaced, hyphenated, trailing-dash, or realm forms", function()
+    wow.Load({
+        setup = function()
+            wow.regionalNames = true
+            GetNormalizedRealmName = function() return "" end
+        end,
+    })
+    wow.friends["Hera Smith"] = true
+    T.eq(wow.Online("Hera Smith", "Hera Smith"), true)
+    T.eq(wow.Offline("Hera Smith"), true)
+    T.eq(wow.Online("Hera-Smith", "Hera Smith"), true, "First-Surname matches friends list")
+    T.eq(wow.Offline("Hera-Smith"), true)
+    T.eq(wow.Online("Hera Smith-", "Hera Smith"), true, "trailing hyphen matches friends list")
+    T.eq(wow.Offline("Hera Smith-"), true)
+    T.eq(wow.Online("Hera Smith-CAMWOW US2 Realm 6 PvP", "Hera Smith"), true, "spaced realm matches friends list")
+    T.eq(wow.Offline("Hera Smith-CAMWOW US2 Realm 6 PvP"), true)
+    T.eq(wow.Online("Hera-Smith-Forever", "Hera Smith"), true, "First-Surname-Realm matches friends list")
+end)
+
+T.test("First-Surname lookup on Forever never strips a cross-realm suffix down to a bare first name", function()
+    local ns = wow.Load({ setup = function() wow.regionalNames = true end })
+    wow.roster.Zeus = true
+    wow.friends["Zeus-Otherrealm"] = true
+    T.same(ns.Names("Mize-Guy"), { "Mize-Guy", "Mize Guy" })
+    T.same(ns.Names("Zeus-Otherrealm"), { "Zeus-Otherrealm", "Zeus Otherrealm" })
+    T.same(ns.Names("Zeus-Forever"), { "Zeus-Forever", "Zeus" })
+    T.eq(wow.Online("Zeus-Otherrealm", "Zeus"), true, "cross-realm friend does not collide with guildmate Zeus")
+    T.eq(wow.Offline("Zeus-Otherrealm"), true)
+    T.eq(wow.Online("Zeus"), false, "guildmate Zeus is still hidden")
+end)
+
+T.test("GetNormalizedRealmName returning empty string (build 71037) is never cached permanently", function()
+    local ns = wow.Load({ setup = function() GetNormalizedRealmName = function() return "" end end })
+    wow.roster.Zeus = true
+    wow.friends["Zeus-Forever"] = true
+    T.same(ns.Names("Zeus-Forever"), { "Zeus-Forever" })
+    T.eq(wow.Online("Zeus-Forever", "Zeus"), true, "blank realm is treated as unknown, not shortened")
+    GetNormalizedRealmName = function() return "Forever" end
+    T.same(ns.Names("Zeus-Forever"), { "Zeus-Forever", "Zeus" }, "retried once a real realm arrives")
+    wow.friends = {}
+    T.eq(wow.Online("Zeus-Forever", "Zeus"), false)
+end)
+
+T.test("unnormalized spaced home realm matches normalized GetNormalizedRealmName", function()
+    local ns = wow.Load({ setup = function() GetNormalizedRealmName = function() return "ArgentDawn" end end })
+    T.same(ns.Names("Mize Guy-Argent Dawn"), { "Mize Guy-Argent Dawn", "Mize Guy" })
+    T.same(ns.Names("Zeus-Argent Dawn"), { "Zeus-Argent Dawn", "Zeus" })
+    T.same(ns.Names("Zeus-Other Realm"), { "Zeus-Other Realm" })
+end)
+
+T.test("trailing hyphen from blanked realm strips cleanly for both roster and friends", function()
+    local ns = wow.Load({ setup = function() GetNormalizedRealmName = function() return "" end end })
+    T.same(ns.Names("Zeus-"), { "Zeus", "Zeus-" })
+    T.same(ns.Names("Mize Guy-"), { "Mize Guy", "Mize Guy-" })
+    T.eq(ns.Names("Zeus--"), nil)
+    wow.roster.Zeus = true
+    wow.friends.Hera = true
+    T.eq(wow.Online("Zeus-", "Zeus"), false)
+    T.eq(wow.Offline("Zeus-"), false)
+    T.eq(wow.Online("Hera-", "Hera"), true)
+    T.eq(wow.Offline("Hera-"), true)
+end)
+
+T.test("player link colon options are stripped while offline colon text is still rejected", function()
+    local ns = wow.Load({ setup = function() wow.regionalNames = true end })
+    wow.roster["Mize Guy"] = true
+    wow.friends["Hera Smith"] = true
+    T.same(ns.Names("Mize Guy:123:SYSTEM", true), { "Mize Guy", "Mize-Guy" })
+    T.eq(ns.Names("Guild: Zeus", false), nil)
+    T.eq(wow.System("|Hplayer:Mize Guy:123:SYSTEM|h[Mize Guy]|h has come online."), false)
+    T.eq(wow.System("|Hplayer:Mize Guy-Forever:42:WHISPER:Mize Guy|h[Mize Guy]|h has come online."), false)
+    T.eq(wow.System("|Hplayer:Hera Smith:123:SYSTEM|h[Hera Smith]|h has come online."), true, "non-guild friend with link options stays")
+    T.eq(wow.System("Guild: Zeus has gone offline."), true, "colon in offline system text is never stripped")
+end)
+
+T.test("chat-addon colors, icons, and stripped brackets do not defeat matching", function()
+    local ns = wow.Load({ setup = function() wow.regionalNames = true end })
+    wow.roster["Mize Guy"] = true
+    wow.friends["Hera Smith"] = true
+    T.same(ns.Names("|cffc79c6eMize Guy|r"), { "Mize Guy", "Mize-Guy" })
+    T.eq(wow.System("|cffffff00|Hplayer:Mize Guy|h[Mize Guy]|h has come online.|r"), false, "whole online line colored")
+    T.eq(wow.System("|Hplayer:Mize Guy|h[|cffc79c6eMize Guy|r]|h has come online."), false, "display name colored")
+    T.eq(wow.System("|cnNORMAL_FONT_COLOR:Mize Guy|r has gone offline."), false, "named color escape on offline line")
+    T.eq(wow.System("|cffc79c6eMize Guy|r has gone offline."), false, "hex color escape on offline line")
+    T.eq(wow.System("|TInterface\\Icons\\INV_Misc_Bell_01:12:12|t |Hplayer:Mize Guy|h[Mize Guy]|h has come online."), false, "leading texture icon")
+    T.eq(wow.System("|A:UI-HUD-MicroMenu-GuildCommunities-Up:14:14|a Mize Guy has gone offline."), false, "leading atlas icon")
+    T.eq(wow.System("|Hplayer:Mize Guy|hMize Guy|h has come online."), false, "brackets stripped by chat addon")
+    T.eq(wow.System("|Hplayer:Mize Guy|h<Mize Guy>|h has come online."), false, "brackets replaced by chat addon")
+    T.eq(wow.System("|Hplayer:Mize Guy|h[Mize Guy]|h has come online"), true, "missing period still not matched")
+    T.eq(wow.System("|cffc79c6eHera Smith|r has gone offline."), true, "colored non-guild friend stays visible")
+    T.eq(wow.System("|TInterface\\Icons\\INV_Misc_Bell_01:12|t |Hplayer:Hera Smith|h[Hera Smith]|h has come online."), true, "icon-prefixed non-guild friend stays")
+    T.eq(wow.System("|cffff0000That arena team has gone offline.|r"), true, "colored ERR_ARENA_TEAM_NOT_FOUND stays visible")
+end)
+
+T.test("ERR_ARENA_TEAM_NOT_FOUND stays visible even if localized to two words", function()
+    wow.Load({
+        setup = function()
+            wow.regionalNames = true
+            ERR_ARENA_TEAM_NOT_FOUND = "Arena team has gone offline."
+        end,
+    })
+    T.eq(wow.System("Arena team has gone offline."), true)
+    T.eq(wow.System("|cffff0000Arena team has gone offline.|r"), true)
+end)
+
+T.test("missing Constants table falls back to space surname separator", function()
+    local ns = wow.Load({ setup = function() Constants = nil; wow.regionalNames = true end })
+    wow.roster["Mize Guy"] = true
+    T.eq(ns.LooksLikeName("Mize Guy"), true)
+    T.same(ns.Names("Mize Guy"), { "Mize Guy", "Mize-Guy" })
+    T.eq(wow.Online("Mize Guy", "Mize Guy"), false)
+    T.eq(wow.Offline("Mize Guy"), false)
 end)
 
 T.done()

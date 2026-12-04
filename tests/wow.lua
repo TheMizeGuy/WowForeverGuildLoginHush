@@ -10,6 +10,7 @@ local ADDON_DIR = (os.getenv("ADDON_DIR") or "GuildLoginHush") .. "/"
 local STRINGS = {
     ERR_FRIEND_ONLINE_SS = "|Hplayer:%s|h[%s]|h has come online.",
     ERR_FRIEND_OFFLINE_S = "%s has gone offline.",
+    ERR_ARENA_TEAM_NOT_FOUND = "That arena team has gone offline.",
 }
 
 -- A value the fake canaccessvalue refuses, standing in for a 12.x secret value.
@@ -90,6 +91,7 @@ function wow.Reset(options)
     wow.rosterRequests = 0
     wow.friendRequests = 0
     wow.legacyFriends = true -- what IsLegacyFriendSystemEnabled returns; nil before the list exists
+    wow.regionalNames = false -- what RegionalUniqueNamesEnabled returns (true on WoW Forever)
     wow.soundCalls = {} -- "mute 567518", "unmute 567518" in order
     wow.hasMuteApi = true
     wow.settings = {} -- Settings objects in registration order
@@ -116,6 +118,13 @@ function wow.Reset(options)
     end
     G.GetTime = function() return wow.now end
     G.GetNormalizedRealmName = function() return "Forever" end
+    G.RegionalUniqueNamesEnabled = function() return wow.regionalNames end
+    G.Constants = {
+        CharacterNameSeparatorConsts = {
+            CHARACTERNAME_SURNAME_SEPARATOR = " ",
+            CHARACTERNAME_REALMNAME_SEPARATOR = "-",
+        },
+    }
     G.canaccessvalue = function(...)
         for i = 1, select("#", ...) do
             if select(i, ...) == wow.SECRET then
